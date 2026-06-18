@@ -1,93 +1,205 @@
-# Deep Compression Pipeline
+# Neural Network Compression
 
-This repository implements a complete Deep Compression pipeline for neural networks, inspired by the seminal paper by Han et al. (2016). The goal of this project is to dramatically reduce the storage requirements and computational footprint of trained models without sacrificing their predictive accuracy. 
+A full implementation of the **Deep Compression** pipeline from [Han et al. (2016)](https://arxiv.org/abs/1510.00149), achieving up to **13.9× size reduction** on a CNN trained on CIFAR-10 with less than 3% accuracy loss.
 
-The pipeline supports training a Multi-Layer Perceptron (MLP) on pre-extracted ResNet-18 features, as well as an end-to-end Convolutional Neural Network (CNN) trained directly on raw image data.
+The pipeline chains three compression stages sequentially — magnitude-based pruning, K-Means weight quantization, and Huffman encoding — and supports both a CNN operating on raw images and an MLP operating on frozen ResNet-18 feature embeddings.
 
 ---
 
-## Method Used
+## Pipeline Overview
 
-The compression pipeline sequentially applies three main techniques to achieve maximum reduction:
+```
+Raw Data / ResNet-18 Features
+           │
+           ▼
+  ┌─────────────────┐
+  │ Baseline Training│  (CNN or MLP)
+  └────────┬────────┘
+           │
+           ▼
+  ┌─────────────────┐
+  │  Magnitude Pruning│  Zero out weights below global threshold → fine-tune
+  └────────┬────────┘
+           │
+           ▼
+  ┌─────────────────┐
+  │  K-Means Quant. │  Cluster surviving weights into 16 centroids (4-bit)
+  └────────┬────────┘
+           │
+           ▼
+  ┌─────────────────┐
+  │ Huffman Encoding │  Lossless entropy coding of quantized indices
+  └────────┬────────┘
+           │
+           ▼
+  compressed_models/final_compressed.npz
+```
 
-1.  **Magnitude-Based Pruning:** Removes redundant connections. We calculate the absolute magnitude of all weights globally and zero out the ones falling below a specific threshold to hit a target sparsity (e.g., 90%). The model is then briefly fine-tuned to recover lost accuracy.
-2.  **Weight Quantization (K-Means):** Reduces the number of unique weight values. We take the surviving, non-zero weights and cluster them using K-Means (defaulting to 16 clusters, representing 4-bit quantization). Each weight is then replaced by its cluster's centroid, meaning we only need to store a short index instead of a full 32-bit float.
-3.  **Huffman Encoding:** An entropy-based lossless compression technique. Because certain quantized weights appear much more frequently than others, we assign shorter binary codes to highly frequent weights and longer codes to rare ones, squishing the data footprint even further.
+---
+
+## Results
+
+Standard run: CNN on CIFAR-10, 90% sparsity, 16 K-Means clusters.
+
+| Stage | Size (KB) | Accuracy | Compression Ratio | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| **Baseline** | 1051.5 | 74.41% | 1.00× | Dense CNN, 268,650 parameters |
+| **Pruned** | 88.0 | 72.66% | 11.95× | 90% of weights zeroed; accuracy recovered via fine-tuning |
+| **Quantized** | 75.6 | 71.68% | 13.90× | Weights snapped to 16 centroids (4-bit representation) |
+| **Huffman** | 107.0 | 71.68% | 9.83× | Theoretical entropy ≈ 3.7 bits/symbol; lossless, no accuracy change |
 
 ---
 
 ## Repository Structure
 
-* **`main.py`** — The execution script that runs the end-to-end pipeline.
-* **`config.py`** — Centralized configuration file for hyperparameters (epochs, learning rate, sparsity, bits).
-* **`models/`** 
-    * `mlp.py` — Multi-Layer Perceptron architecture.
-    * `cnn.py` — Simple CNN architecture.
-* **`compression/`**
-    * `linear.py` & `conv2d.py` — Custom layers supporting binary pruning masks and quantized weight assignment.
-    * `pruning.py` — Logic for global magnitude-based weight pruning.
-    * `quantization.py` — K-Means clustering logic for weight quantization.
-    * `huffman.py` — Tree-building and encoding logic for Huffman compression.
-* **`data/`**
-    * `loader.py` — Dataset loaders (CIFAR-10, MNIST, etc.) and pre-trained ResNet feature extraction.
-* **`utils/`**
-    * `serialization.py` — Custom logic to save/load sparse masks, centroids, and bitstrings efficiently into `.npz` format.
-    * `visualization.py` — Matplotlib utilities to chart training curves, weight distributions, and compression summaries.
-* **`compressed_models/`** — Output directory where serialized models and summary plots are saved.
+```
+.
+├── main.py                     # Entry point — runs the full pipeline
+├── config.py                   # All hyperparameters and paths in one place
+│
+├── models/
+│   ├── mlp.py                  # MLP architecture + training loop
+│   └── cnn.py                  # CNN architecture
+│
+├── compression/
+│   ├── linear.py               # CompressedLinear layer (mask + quantized weight support)
+│   ├── conv2d.py               # CompressedConv2d layer
+│   ├── pruning.py              # Global magnitude-based pruning
+│   ├── quantization.py         # K-Means weight quantization
+│   └── huffman.py              # Huffman tree construction and encoding
+│
+├── data/
+│   └── loader.py               # Dataset loaders (CIFAR-10, MNIST) + ResNet-18 feature extractor
+│
+├── utils/
+│   ├── serialization.py        # Save/load sparse masks, centroids, and bitstrings to .npz
+│   └── visualization.py        # Training curves, weight distributions, compression summary plots
+│
+└── compressed_models/          # Output directory for serialized models and plots
+```
 
 ---
 
-## Running Instructions
+## Requirements
 
-**1. Install Prerequisites:** Ensure you have Python installed along with the required libraries. If using a GPU (recommended), ensure PyTorch is configured for CUDA.
+- Python 3.8+
+- PyTorch 1.12+ (GPU optional but recommended)
+- torchvision
+- numpy
+- scikit-learn
+- matplotlib
+
+Install all dependencies:
+
 ```bash
 pip install torch torchvision numpy scikit-learn matplotlib
-2. Run the Pipeline (Default): By default, the script runs the CNN model on raw CIFAR-10 images.Bashpython main.py
-3. Run the Pipeline (MLP with Feature Extraction): If you want to train the MLP on frozen ResNet-18 features, specify the model flag.Bashpython main.py --model mlp
-(Note: If you have already extracted the features once, add --skip_extraction to save time by loading the cached features).Command Line Arguments:--model: Choose architecture (cnn or mlp).--dataset: Choose dataset (cifar10, mnist, etc.).--sparsity: Target pruning sparsity (e.g., 0.9 for 90%).--epochs / --finetune_epochs: Control training duration.🔄 How to Load the Compressed ModelBecause standard PyTorch torch.load() cannot handle our custom sparse, quantized, and Huffman-encoded formats, we use our custom .npz deserialization utility.To load the model with your compressed weights for inference:Pythonfrom utils.serialization import load_compressed_npz
+```
+
+For GPU support, follow the [PyTorch installation guide](https://pytorch.org/get-started/locally/) to install the CUDA-enabled build for your system.
+
+---
+
+## Usage
+
+### Default run (CNN on CIFAR-10)
+
+```bash
+python main.py
+```
+
+### MLP on ResNet-18 features
+
+```bash
+python main.py --model mlp
+```
+
+On the first run, ResNet-18 features are extracted and cached. Subsequent runs can skip extraction:
+
+```bash
+python main.py --model mlp --skip_extraction
+```
+
+### Full list of CLI arguments
+
+| Argument | Default | Description |
+| :--- | :--- | :--- |
+| `--model` | `cnn` | Architecture to use (`cnn` or `mlp`) |
+| `--dataset` | `cifar10` | Dataset (`cifar10`, `mnist`) |
+| `--epochs` | `40` | Training epochs for the baseline model |
+| `--finetune_epochs` | `40` | Training epochs for fine-tuning after pruning |
+| `--sparsity` | `0.9` | Target pruning sparsity (e.g. `0.9` = 90%) |
+| `--clusters` | `16` | Number of K-Means clusters for quantization |
+| `--lr` | `1e-3` | Learning rate |
+| `--batch_size` | `64` | Mini-batch size |
+| `--skip_extraction` | `False` | Load cached ResNet features instead of re-extracting |
+
+---
+
+## Loading a Compressed Model for Inference
+
+Standard `torch.load()` cannot reconstruct the compressed format. Use the provided serialization utility:
+
+```python
+import torch
 from models.cnn import create_cnn
 from compression.conv2d import replace_conv2d_with_compressed
 from compression.linear import replace_linear_with_compressed
-import torch
+from utils.serialization import load_compressed_npz
 
-# 1. Initialize the empty architecture
+# 1. Build the empty architecture
 model = create_cnn(num_classes=10)
 
-# 2. Swap standard layers for our compression-aware layers
+# 2. Swap standard layers for compression-aware layers
 model = replace_linear_with_compressed(model)
 model = replace_conv2d_with_compressed(model)
 
-# 3. Load the compressed state dictionary
-# This function automatically rebuilds the dense weight matrices 
-# from the stored sparse indices and quantized centroids.
-filepath = 'compressed_models/final_compressed.npz'
-model_data = load_compressed_npz(filepath)
+# 3. Load and reconstruct weights from the compressed .npz file
+model_data = load_compressed_npz("compressed_models/final_compressed.npz")
 
-# 4. Map the reconstructed weights back to the model
+# 4. Inject reconstructed weights back into each layer
 layer_idx = 0
 for name, module in model.named_modules():
-    if hasattr(module, 'mask') and hasattr(module, 'weight'):
-        layer_dict = model_data[f'layer_{layer_idx}']
-        
-        # Load weights and masks directly into the layer buffers
-        module.weight.data = torch.tensor(layer_dict['weights'])
-        module.mask.data = torch.tensor(layer_dict['mask'])
-        if 'bias' in layer_dict:
-            module.bias.data = torch.tensor(layer_dict['bias'])
-            
+    if hasattr(module, "mask") and hasattr(module, "weight"):
+        layer_dict = model_data[f"layer_{layer_idx}"]
+        module.weight.data = torch.tensor(layer_dict["weights"])
+        module.mask.data   = torch.tensor(layer_dict["mask"])
+        if "bias" in layer_dict:
+            module.bias.data = torch.tensor(layer_dict["bias"])
         layer_idx += 1
 
-print("Compressed model loaded and ready for inference!")
+model.eval()
+print("Compressed model loaded and ready for inference.")
+```
 
-## Results Summary
+---
 
-Running this pipeline yields significant reductions in theoretical model size while acting as a regularizer to maintain accuracy despite extreme sparsity. 
+## Output Artifacts
 
-In a standard execution using the CNN on raw CIFAR-10 images (90% sparsity, 16 clusters):
+After the pipeline finishes, `compressed_models/` contains:
 
-| Stage | Size (KB) | Accuracy | Ratio | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| **Baseline** | ~1051.5 | 74.41% | 1.00x | Original dense CNN architecture (268,650 parameters). |
-| **Pruned** | ~88.0 | 72.66% | 11.95x | Removed 90% of parameters; accuracy recovered via fine-tuning. |
-| **Quantized** | ~75.6 | 71.68% | 13.90x | Max physical compression achieved; weights grouped into 16 4-bit clusters. |
-| **Huffman** | ~107.0 | 71.68% | 9.83x | The theoretical entropy drops to ~3.7 bits (an 8.4x mathematical reduction on the indices). |
+| File | Description |
+| :--- | :--- |
+| `baseline_model.npz` | Serialized dense baseline weights |
+| `pruned_model.npz` | Weights + binary sparsity masks after pruning |
+| `quantized_model.npz` | Quantized weights + K-Means centroids |
+| `final_compressed.npz` | Full compressed model (pruning + quantization + Huffman) |
+| `baseline_training.png` | Loss / accuracy curves for baseline training |
+| `baseline_weights.png` | Weight distribution before compression |
+| `pruned_weights.png` | Weight distribution after pruning |
+| `quantized_weights.png` | Weight distribution after quantization |
+| `sparsity.png` | Per-layer sparsity breakdown |
+| `compression_summary.png` | Size and accuracy across all stages |
+
+---
+
+## Reference
+
+```bibtex
+@article{han2016deep,
+  title   = {Deep Compression: Compressing Deep Neural Networks with Pruning, Trained Quantization and Huffman Coding},
+  author  = {Han, Song and Mao, Huizi and Dally, William J.},
+  journal = {International Conference on Learning Representations (ICLR)},
+  year    = {2016},
+  url     = {https://arxiv.org/abs/1510.00149}
+}
+```
