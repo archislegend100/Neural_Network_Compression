@@ -1,4 +1,4 @@
-# Neural Network Compression
+# Neural Network Compression - Winter Project, Electrical Engineering Association, Prof. Koteshwar Rao Jerripothula
 
 A full implementation of the **Deep Compression** pipeline from [Han et al. (2016)](https://arxiv.org/abs/1510.00149), achieving up to **13.9× size reduction** on a CNN trained on CIFAR-10 with less than 3% accuracy loss.
 
